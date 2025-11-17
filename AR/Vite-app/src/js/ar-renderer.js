@@ -354,31 +354,12 @@ class ARRenderer {
     return this.showSkeleton
   }
 
-  updateFeedbackVisuals(analysis) {
-    // Update HUD elements based on analysis
-    const feedbackStatus = document.getElementById("feedback-status")
-    const suggestionsList = document.getElementById("suggestions-list")
-
-    if (!feedbackStatus || !suggestionsList) return
-
-    // Update status
-    feedbackStatus.className = `feedback-${analysis.status || 'good'}`
-    feedbackStatus.textContent =
-      analysis.status === "good" ? "Good Form" : analysis.status === "warning" ? "Needs Adjustment" : "Poor Form"
-
-    // Update suggestions
-    suggestionsList.innerHTML = ""
-    if (analysis.feedback && Array.isArray(analysis.feedback)) {
-      analysis.feedback.forEach((suggestion) => {
-        const li = document.createElement("li")
-        li.textContent = suggestion
-        suggestionsList.appendChild(li)
-      })
-    }
-
-    // Store highlighted joints for rendering
-    if (window.poseDetector) {
-      this.highlightedJoints = window.poseDetector.getHighlightedJoints(analysis)
+  updateFeedbackVisuals(feedbackData) {
+    // Feedback status is now ONLY updated by app.updateFeedbackFromServer()
+    // This method is kept for compatibility but does not modify feedback-status
+    // All feedback updates should go through app.updateFeedbackFromServer()
+    if (window.app && window.app.updateFeedbackFromServer) {
+      window.app.updateFeedbackFromServer(feedbackData)
     }
   }
 

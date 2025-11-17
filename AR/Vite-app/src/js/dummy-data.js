@@ -27,9 +27,6 @@ export default class DummyDataProvider {
     this.reconnectAttempts = 0
     this.deviceId = this.generateDeviceId()
     
-    // Local metrics simulation
-    this.metricsInterval = null
-    
     // Connection monitoring
     this.connectionMonitorInterval = null
     this.lastMessageTime = null
@@ -74,10 +71,9 @@ export default class DummyDataProvider {
       })
     }
 
-    // Start local metrics simulation as fallback (only if not connected to server)
-    // If connected to server, server will provide all metrics
+    // Server will provide all metrics - no local simulation
     if (!this.isConnectedToRelay) {
-      this.startLocalMetricsSimulation()
+      console.log('[Workout Start] ⚠️  Not connected to server - metrics will only update when server connects')
     } else {
       console.log('[Workout Start] Server is connected - using server metrics only')
     }
@@ -92,9 +88,6 @@ export default class DummyDataProvider {
 
     this.isActive = false
     console.log("Workout stopped - maintaining connection to relay server")
-
-    // Stop local metrics simulation
-    this.stopLocalMetricsSimulation()
 
     // Send workout stop notification to server but keep connection alive
     if (this.isConnectedToRelay) {
@@ -111,82 +104,7 @@ export default class DummyDataProvider {
     }
   }
 
-  // Local metrics simulation as fallback when server is unavailable
-  startLocalMetricsSimulation() {
-    if (this.metricsInterval) {
-      clearInterval(this.metricsInterval)
-    }
-
-    // Don't run local simulation if we're connected to the server
-    // Server will provide all metrics including rep count
-    if (this.isConnectedToRelay) {
-      console.log('[Local Metrics] Skipping local simulation - server is providing metrics')
-      return
-    }
-
-    console.log('[Local Metrics] Starting local metrics simulation (server not connected)')
-    
-    this.metricsInterval = setInterval(() => {
-      if (!this.isActive) return
-      
-      // If we became connected to server, stop local simulation
-      if (this.isConnectedToRelay) {
-        console.log('[Local Metrics] Server connected - stopping local simulation')
-        this.stopLocalMetricsSimulation()
-        return
-      }
-
-      const now = Date.now()
-      const workoutDuration = Math.floor((now - this.startTime) / 1000)
-
-      // Generate realistic metrics based on exercise type and duration
-      const metrics = this.generateLocalMetrics(workoutDuration)
-
-      // Update local metrics display
-      if (this.onMetricsUpdate) {
-        this.onMetricsUpdate(metrics)
-      }
-
-      // Send to relay if connected (but we already checked it's not)
-      if (this.isConnectedToRelay) {
-        this.sendMetricsToRelay(metrics)
-      }
-    }, 1000) // Update every second
-  }
-
-  stopLocalMetricsSimulation() {
-    if (this.metricsInterval) {
-      clearInterval(this.metricsInterval)
-      this.metricsInterval = null
-    }
-  }
-
-  generateLocalMetrics(workoutDuration) {
-    // Base metrics that increase over time
-    const baseHeartRate = 70
-    const basePulse = 70
-    
-    // Simulate increasing heart rate during workout
-    const intensityFactor = Math.min(workoutDuration / 300, 1) // Max intensity after 5 minutes
-    const heartRateVariation = Math.sin(workoutDuration / 10) * 10 // Natural variation
-    const heartRate = Math.round(baseHeartRate + (intensityFactor * 30) + heartRateVariation)
-    const pulse = Math.round(basePulse + (intensityFactor * 25) + heartRateVariation)
-
-    // Rep count is provided by server only - no local simulation
-    // Use the rep count that was last updated by the server
-    const repCount = this.repCount
-
-    // Calculate calories (simple formula)
-    const calories = Math.round(workoutDuration * 0.1 + repCount * 0.5)
-
-    return {
-      heartRate: Math.max(60, Math.min(200, heartRate)), // Clamp between 60-200
-      pulse: Math.max(60, Math.min(200, pulse)),
-      repCount: repCount,
-      workoutDuration: workoutDuration,
-      caloriesBurned: calories
-    }
-  }
+  // All metrics are provided by server - no local simulation
 
   // Relay node communication methods
   generateDeviceId() {
@@ -250,11 +168,7 @@ export default class DummyDataProvider {
         this.isConnectedToRelay = true
         this.reconnectAttempts = 0
         
-        // Stop local metrics simulation - server will provide all metrics
-        if (this.metricsInterval) {
-          console.log('[WebSocket] Stopping local metrics simulation - server will provide metrics')
-          this.stopLocalMetricsSimulation()
-        }
+        // Server will provide all metrics - no local simulation needed
         
         // Send device registration
         this.sendToRelay({
@@ -403,22 +317,18 @@ export default class DummyDataProvider {
   }
 
   handleAIFeedback(payload) {
-    // Always log AI feedback with clear formatting (similar to performance metrics)
+    // Server sends feedback as string: "Good Form", "Bad Form", or "Error"
     console.log('='.repeat(50))
     console.log('[AI Feedback] RECEIVED FROM SERVER:')
-    console.log('  Feedback Value:', payload.feedback, '(0 = Bad Form, 1 = Good Form)')
+    console.log('  Feedback:', payload.feedback)
     console.log('  Timestamp:', new Date(payload.timestamp || Date.now()).toLocaleTimeString())
     console.log('Full payload:', payload)
     console.log('='.repeat(50))
     
-    // Update feedback panel with server data
-    if (window.app) {
+    // SINGLE SOURCE OF TRUTH: Only app.updateFeedbackFromServer() modifies feedback-status
+    // arRenderer.updateFeedbackVisuals() now routes to app.updateFeedbackFromServer()
+    if (window.app && window.app.updateFeedbackFromServer) {
       window.app.updateFeedbackFromServer(payload)
-    }
-    
-    // Update AR renderer with feedback
-    if (window.arRenderer) {
-      window.arRenderer.updateFeedbackVisuals(payload)
     }
   }
 
@@ -614,9 +524,6 @@ export default class DummyDataProvider {
   // Method to properly disconnect when app is being disposed
   disconnect() {
     console.log("Disconnecting from relay server")
-    
-    // Stop local metrics simulation
-    this.stopLocalMetricsSimulation()
     
     // Stop connection monitoring
     this.stopConnectionMonitoring()

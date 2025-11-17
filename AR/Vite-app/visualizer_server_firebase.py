@@ -1,25 +1,25 @@
 import struct
 import asyncio
 import json
-import random
 import time
 import socket
 import websockets
 from websockets.server import WebSocketServerProtocol
 import firebase_admin
 from firebase_admin import credentials, db
+import os
 
 class FitnessRelayServer:
     # Firebase Configuration
     FIREBASE_CONFIG = {
-        'apiKey': env.get('apiKey'),
-        'authDomain': env.get('authDomain'),
-        'databaseURL': env.get('databaseURL'),
-        'projectId': env.get('projectId'),
-        'storageBucket': env.get('storageBucket'),
-        'messagingSenderId': env.get('messagingSenderId'),
-        'appId': env.get('appId'),
-        'measurementId': env.get('measurementId')
+        'apiKey': os.getenv('apiKey'),
+        'authDomain': os.getenv('authDomain'),
+        'databaseURL': os.getenv('databaseURL'),
+        'projectId': os.getenv('projectId'),
+        'storageBucket': os.getenv('storageBucket'),
+        'messagingSenderId': os.getenv('messagingSenderId'),
+        'appId': os.getenv('appId'),
+        'measurementId': os.getenv('measurementId')
     }
     
     def __init__(self):
@@ -283,24 +283,9 @@ class FitnessRelayServer:
         print(f"Rep detected: {rep_count} for {exercise_type}")
 
     async def generate_and_send_feedback(self, websocket, exercise_type):
-        feedback_index = random.randint(0, 6)
-        confidence = random.uniform(0.7, 1.0)
-        status = "good"
-        if feedback_index >= 4:
-            status = "warning"
-        if feedback_index >= 6:
-            status = "error"
-
-        # Get feedback templates for the exercise type, with fallback
-        templates = self.feedback_templates.get(exercise_type, ["Keep up the good work!"])
-        
-        # Ensure we don't go out of bounds
-        if len(templates) == 0:
-            templates = ["Keep up the good work!"]
-        
-        # Use modulo to safely access the template
-        safe_index = feedback_index % len(templates)
-        feedback_msg = templates[safe_index]
+        # This method is no longer used - AI feedback comes from Firebase/ngrok data
+        # Kept for compatibility but should not be called
+        pass
 
     async def send_ai_feedback(self,  exercise_type, status, feedback, confidence=0.85):
         device_id = self.resolve_device_id(1)
@@ -465,50 +450,43 @@ class FitnessRelayServer:
         return device_list
 
     async def send_performance_metrics(self, websocket, device_id):
-        """Send dynamic performance metrics to device"""
+        """Send performance metrics to device - only from Firebase data"""
         try:
-            import random
-            
             # Get or initialize workout state for this device
             if device_id not in self.device_workout_state:
                 self.device_workout_state[device_id] = {
                     'start_time': time.time(),
                     'rep_count': 0,
-                    'base_heart_rate': random.randint(65, 75),
                     'is_active': False
                 }
             
             state = self.device_workout_state[device_id]
             
-            # Calculate dynamic workout duration
+            # Calculate workout duration
             workout_duration = int(time.time() - state['start_time'])
 
-            # Get data from Firebase Realtime Database
+            # Get data from Firebase Realtime Database - ONLY source of data
             firebase_data = self.get_firebase_data()
             heart_rate_from_firebase = firebase_data.get('heartRate', 0)
             rep_count_from_firebase = firebase_data.get('repCount', 0)
             
+            # Only send metrics if Firebase data is available
+            if heart_rate_from_firebase <= 0 and rep_count_from_firebase <= 0:
+                # No data available from Firebase - don't send dummy data
+                return
+            
             # Update state with Firebase data
-            if heart_rate_from_firebase > 0:
+            if rep_count_from_firebase >= 0:
                 state['rep_count'] = rep_count_from_firebase
             
-            # Dynamic heart rate (increases over time if active, rests if not)
-            if state['is_active']:
-                # Heart rate increases with workout intensity
-                intensity = min(workout_duration / 60.0, 1.0)  # Max intensity after 1 min
-                heart_rate = int(state['base_heart_rate'] + (60 * intensity) + random.randint(-5, 5))
-                heart_rate = min(heart_rate, 180)  # Cap at 180
-            else:
-                # Resting heart rate
-                heart_rate = state['base_heart_rate'] + random.randint(-3, 3)
+            # Use ONLY Firebase values - no random variations, no calculations
+            final_heart_rate = heart_rate_from_firebase if heart_rate_from_firebase > 0 else 0
+            final_rep_count = rep_count_from_firebase if rep_count_from_firebase >= 0 else 0
             
-            # Use Firebase values if available, otherwise use calculated values
-            final_heart_rate = heart_rate_from_firebase if heart_rate_from_firebase > 0 else heart_rate
-            final_rep_count = rep_count_from_firebase if rep_count_from_firebase >= 0 else state['rep_count']
+            # Pulse is same as heart rate (no random variation)
+            pulse = final_heart_rate
             
-            pulse = final_heart_rate + random.randint(-2, 2)
-            
-            # Calculate calories based on duration and reps
+            # Calculate calories based on duration and reps (simple formula)
             calories = int(workout_duration * 0.15 + final_rep_count * 1.2)
 
             metrics = {
@@ -530,29 +508,22 @@ class FitnessRelayServer:
             print(f"Error sending metrics: {e}")
     
     async def broadcast_periodic_data(self):
-        """Continuously send metrics and feedback to connected devices"""
+        """Continuously send metrics to connected devices - only from Firebase data"""
         print("📡 Starting continuous data broadcast...")
         while True:
-            await asyncio.sleep(1)  # Send data every 5 seconds
+            await asyncio.sleep(1)  # Send data every second
             
             if len(self.device_connections) == 0:
                 continue
                 
             for device_id, websocket in list(self.device_connections.items()):
                 if websocket.open:
-                    # Send performance metrics continuously (values change over time)
+                    # Send performance metrics - only if Firebase data is available
+                    # No dummy/random data will be sent
                     await self.send_performance_metrics(websocket, device_id)
                     
-                    # Send AI feedback occasionally (every 10 seconds)
-                    if not hasattr(self, '_last_feedback_time'):
-                        self._last_feedback_time = {}
-                    
-                    if device_id not in self._last_feedback_time or \
-                       time.time() - self._last_feedback_time[device_id] > 10:
-                        exercises = ["push-ups", "bicep-curls", "lateral-raises", "squats"]
-                        exercise = random.choice(exercises)
-                        await self.generate_and_send_feedback(websocket, exercise)
-                        self._last_feedback_time[device_id] = time.time()
+                    # AI feedback is handled in command_loop based on Firebase data
+                    # No random feedback generation here
 
     async def handler(self, websocket, path):
         await self.on_connect(websocket)

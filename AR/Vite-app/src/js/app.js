@@ -765,73 +765,52 @@ class FitnessARApp {
   }
 
   updateFeedbackFromServer(feedbackData) {
+    // SINGLE SOURCE OF TRUTH for feedback-status updates
+    // This is the ONLY method that should modify feedback-status
     console.log('[UI Update] Updating feedback from server:', feedbackData)
     
     const feedbackStatus = document.getElementById("feedback-status")
-    const suggestionsList = document.getElementById("suggestions-list")
     
     if (!feedbackStatus) {
       console.error('[UI Update] Feedback status element not found!')
       return
     }
-    if (!suggestionsList) {
-      console.error('[UI Update] Suggestions list element not found!')
-      return
-    }
 
-    // Handle feedback value: 0 = Good Form, 1 = Bad Form
-    // The server sends feedback as 0 or 1 in the payload (might be string or number)
-    let feedbackValue = feedbackData.feedback
+    // Server sends feedback as string with variations: "good", "Good", "Good Form", "bad", "Bad", "Bad Form", etc.
+    const feedbackText = (feedbackData.feedback || 'Error').toString().trim()
     
-    console.log('[UI Update] Feedback value received:', feedbackValue, 'Type:', typeof feedbackValue)
+    console.log('[UI Update] Feedback received:', feedbackText)
     console.log('[UI Update] Full feedbackData:', JSON.stringify(feedbackData))
     
-    // Convert to number if it's a string
-    if (typeof feedbackValue === 'string') {
-      feedbackValue = parseInt(feedbackValue, 10)
-      console.log('[UI Update] Converted string to number:', feedbackValue)
-    }
+    // Normalize feedback text to lowercase for comparison
+    const normalizedFeedback = feedbackText.toLowerCase()
     
-    // If feedback is a number (0 or 1), map it to status
+    // Map feedback string to status - handle variations: "good", "Good", "Good Form", etc.
     let status
-    if (typeof feedbackValue === 'number' && !isNaN(feedbackValue)) {
-      // 0 = bad form, 1 = good form
-      status = feedbackValue === 0 ? 'error' : 'good'
-      console.log('[UI Update] Mapped feedback value', feedbackValue, 'to status:', status)
-    } else if (feedbackData.status) {
-      // Legacy support for status field
-      status = feedbackData.status
-      console.log('[UI Update] Using legacy status field:', status)
-    } else {
-      // Default to good
+    let statusText
+    
+    // Check for "good" variations (case-insensitive, partial match)
+    if (normalizedFeedback.includes('good')) {
       status = 'good'
-      console.log('[UI Update] No feedback value found, defaulting to good')
+      statusText = 'Good Form'
+    } 
+    // Check for "bad" variations (case-insensitive, partial match)
+    else if (normalizedFeedback.includes('bad')) {
+      status = 'error'
+      statusText = 'Bad Form'
+    } 
+    // Error or unknown - show as "Error"
+    else {
+      status = 'error'
+      statusText = 'Error'
     }
     
-    // Update status with appropriate class
+    // Update status with appropriate class - ONLY place that modifies feedback-status
     feedbackStatus.className = `feedback-${status}`
-    console.log('[UI Update] Set feedback class to:', `feedback-${status}`)
-    
-    // Update status text - only show "Good Form" or "Bad Form"
-    const statusText = status === 'good' ? 'Good Form' : 'Bad Form'
     feedbackStatus.textContent = statusText
-    console.log('[UI Update] Set feedback text to:', statusText)
+    console.log('[UI Update] Set feedback to:', statusText, 'with class:', `feedback-${status}`)
 
-    // Update suggestions list - show simple message based on form
-    suggestionsList.innerHTML = ''
-    const li = document.createElement('li')
-    if (status === 'good') {
-      li.textContent = 'Keep up the good work!'
-    } else {
-      li.textContent = 'Focus on your form!'
-    }
-    suggestionsList.appendChild(li)
-
-    // Show confidence if available
-    if (feedbackData.confidence !== undefined) {
-      const confidencePercent = Math.round(feedbackData.confidence * 100)
-      console.log(`[UI Update] AI Confidence: ${confidencePercent}%`)
-    }
+    // Suggestions are not modified - set to "Not available" in HTML for future implementation
 }
 
 // Update your waitForClasses method to include SideAvatar3D:
@@ -1017,10 +996,8 @@ dispose() {
             }
           }
 
-          // Update feedback
-          if (this.arRenderer) {
-            this.arRenderer.updateFeedbackVisuals(analysis)
-          }
+          // Feedback is only updated from server via updateFeedbackFromServer()
+          // Do not use local pose analysis for feedback display
 
           // Send pose data to side camera
           if (this.sideCameraManager) {

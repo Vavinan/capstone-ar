@@ -208,16 +208,10 @@ export class RelayConnection {
   }
 
   handleAIFeedback(feedback) {
-    const feedbackStatusEl = document.getElementById('feedback-status')
-    const suggestionsListEl = document.getElementById('suggestions-list')
-
-    if (feedbackStatusEl) {
-      feedbackStatusEl.textContent = feedback.feedback || 'Ready'
-      feedbackStatusEl.className = 'feedback-good'
-    }
-
-    if (suggestionsListEl) {
-      suggestionsListEl.innerHTML = `<li>${feedback.feedback || 'Waiting for feedback'}</li>`
+    // Feedback status is now ONLY updated by app.updateFeedbackFromServer()
+    // Route to the single source of truth
+    if (window.app && window.app.updateFeedbackFromServer) {
+      window.app.updateFeedbackFromServer(feedback)
     }
   }
 
