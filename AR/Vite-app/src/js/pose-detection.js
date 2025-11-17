@@ -522,3 +522,6 @@ class PoseDetector {
 
 // Make class globally available
 window.PoseDetector = PoseDetector
+
+export default PoseDetector
+

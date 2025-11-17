@@ -1,3 +1,4 @@
+import struct
 import asyncio
 import json
 import random
@@ -5,8 +6,22 @@ import time
 import socket
 import websockets
 from websockets.server import WebSocketServerProtocol
+import firebase_admin
+from firebase_admin import credentials, db
 
 class FitnessRelayServer:
+    # Firebase Configuration
+    FIREBASE_CONFIG = {
+        'apiKey': env.get('apiKey'),
+        'authDomain': env.get('authDomain'),
+        'databaseURL': env.get('databaseURL'),
+        'projectId': env.get('projectId'),
+        'storageBucket': env.get('storageBucket'),
+        'messagingSenderId': env.get('messagingSenderId'),
+        'appId': env.get('appId'),
+        'measurementId': env.get('measurementId')
+    }
+    
     def __init__(self):
         self.connections = {}  # hdl -> device_id
         self.device_connections = {}  # device_id -> hdl
@@ -16,6 +31,17 @@ class FitnessRelayServer:
         
         # Track workout state for dynamic metrics
         self.device_workout_state = {}  # device_id -> {start_time, rep_count, is_active, base_heart_rate}
+        
+        # Firebase Realtime Database state
+        self.firebase_app = None
+        self.firebase_ref = None
+        self.firebase_data = {
+            'exercise': 1,  # 1=Hr Only, 2=lateral-raises, 3=squats, 4=bicep-curls
+            'heartRate': 0,
+            'repCount': 0,
+            'startFlag': False
+        }
+        self.initialize_firebase()
         
         self.feedback_templates = {
             "push-ups": [
@@ -97,6 +123,100 @@ class FitnessRelayServer:
             print(f"❌ Warning: Could not detect local IP: {e}")
             return "127.0.0.1"
 
+    def initialize_firebase(self):
+        """Initialize Firebase Realtime Database connection"""
+        try:
+            # Check if Firebase is already initialized
+            if firebase_admin._apps:
+                self.firebase_app = firebase_admin.get_app()
+                print("✓ Using existing Firebase app")
+            else:
+                # Try to find service account key file
+                import os
+                import pathlib
+                
+                # Look for service account key in common locations
+                possible_paths = [
+                    pathlib.Path(__file__).parent / 'firebase-service-account.json',
+                    pathlib.Path(__file__).parent.parent / 'firebase-service-account.json',
+                    pathlib.Path(__file__).parent / 'serviceAccountKey.json',
+                    pathlib.Path(__file__).parent.parent / 'serviceAccountKey.json',
+                ]
+                
+                cred_path = None
+                for path in possible_paths:
+                    if path.exists():
+                        cred_path = path
+                        break
+                
+                # Firebase configuration - use database URL from config
+                database_url = os.getenv('FIREBASE_DATABASE_URL', 
+                    self.FIREBASE_CONFIG['databaseURL'])
+                
+                if cred_path:
+                    cred = credentials.Certificate(str(cred_path))
+                    self.firebase_app = firebase_admin.initialize_app(cred, {
+                        'databaseURL': database_url
+                    })
+                    print(f"✓ Firebase initialized with service account: {cred_path}")
+                    print(f"   Database URL: {database_url}")
+                else:
+                    # Try to use default credentials (for Firebase Admin SDK)
+                    # This works if FIREBASE_CONFIG env var is set or using Application Default Credentials
+                    try:
+                        self.firebase_app = firebase_admin.initialize_app(options={
+                            'databaseURL': database_url
+                        })
+                        print(f"✓ Firebase initialized with default credentials")
+                        print(f"   Database URL: {database_url}")
+                    except Exception as init_error:
+                        print("⚠️  Firebase not initialized - no credentials found")
+                        print(f"   Error: {init_error}")
+                        print("   Please provide a service account key file (firebase-service-account.json)")
+                        print("   Or set up Application Default Credentials")
+                        print(f"   Database URL: {database_url}")
+                        return
+            
+            # Get reference to the database
+            # Assuming data is stored at root level or in a 'fitness' path
+            # Adjust the path based on your Firebase structure
+            db_path = os.getenv('FIREBASE_DB_PATH', 'fitness')
+            self.firebase_ref = db.reference(db_path)
+            
+            # Note: Firebase Admin SDK doesn't support real-time listeners
+            # We'll use polling via get_firebase_data() method
+            print(f"✓ Firebase reference set up on path: {db_path}")
+            print(f"   Using polling to fetch updates (get_firebase_data)")
+            
+        except Exception as e:
+            print(f"❌ Error initializing Firebase: {e}")
+            print("   Continuing without Firebase - will use fallback values")
+    
+    def get_firebase_data(self):
+        """Get current data from Firebase Realtime Database"""
+        try:
+            if self.firebase_ref is None:
+                return self.firebase_data
+            
+            # Fetch current data from Firebase
+            snapshot = self.firebase_ref.get()
+            if snapshot:
+                if isinstance(snapshot, dict):
+                    # Update local cache
+                    if 'exercise' in snapshot:
+                        self.firebase_data['exercise'] = snapshot['exercise']
+                    if 'heartRate' in snapshot or 'heart_rate' in snapshot:
+                        self.firebase_data['heartRate'] = snapshot.get('heartRate') or snapshot.get('heart_rate', 0)
+                    if 'repCount' in snapshot or 'rep_count' in snapshot:
+                        self.firebase_data['repCount'] = snapshot.get('repCount') or snapshot.get('rep_count', 0)
+                    if 'startFlag' in snapshot or 'start_flag' in snapshot or 'start' in snapshot:
+                        self.firebase_data['startFlag'] = snapshot.get('startFlag') or snapshot.get('start_flag') or snapshot.get('start', False)
+            
+            return self.firebase_data
+        except Exception as e:
+            print(f"Error fetching Firebase data: {e}")
+            return self.firebase_data
+
     async def on_connect(self, websocket: WebSocketServerProtocol):
         print("New client connected")
         self.connections[websocket] = "unknown"
@@ -143,18 +263,12 @@ class FitnessRelayServer:
             self.device_counter += 1
             self.device_index[self.device_counter] = device_id
             print(f"Device registered: {device_id} (Exercise: {exercise_type}) [Index: {self.device_counter}]")
-            await self.send_ai_feedback(websocket, exercise_type, "good", ["Welcome! Ready to start your workout."])
 
     async def handle_biometric_data(self, websocket, data):
         biometric_data = data.get("data", {})
         heart_rate = biometric_data.get("heartRate", 0)
         rep_count = biometric_data.get("repCount", 0)
         exercise_type = biometric_data.get("exerciseType", "")
-
-        if heart_rate > 150:
-            await self.send_ai_feedback(websocket, exercise_type, "warning", ["Heart rate is high - consider taking a break"])
-        elif rep_count > 0 and rep_count % 10 == 0:
-            await self.send_ai_feedback(websocket, exercise_type, "good", [f"Great progress! {rep_count} reps completed!"])
 
     async def handle_pose_data(self, websocket, data):
         pose_data = data.get("data", {})
@@ -167,11 +281,6 @@ class FitnessRelayServer:
         rep_count = rep_data.get("repCount", 0)
         exercise_type = rep_data.get("exerciseType", "")
         print(f"Rep detected: {rep_count} for {exercise_type}")
-        if rep_count % 5 == 0:
-            await self.send_ai_feedback(websocket, exercise_type, "good", [
-                f"Excellent! {rep_count} reps completed!",
-                "Keep up the great work!"
-            ])
 
     async def generate_and_send_feedback(self, websocket, exercise_type):
         feedback_index = random.randint(0, 6)
@@ -192,24 +301,25 @@ class FitnessRelayServer:
         # Use modulo to safely access the template
         safe_index = feedback_index % len(templates)
         feedback_msg = templates[safe_index]
-        
-        await self.send_ai_feedback(websocket, exercise_type, status, [feedback_msg], confidence)
 
-    async def send_ai_feedback(self, websocket, exercise_type, status, feedback, confidence=0.85):
-        try:
-            response = {
-                "type": "ai_feedback",
-                "payload": {
-                    "status": status,
-                    "confidence": confidence,
-                    "exerciseType": exercise_type,
-                    "timestamp": int(time.time() * 1000),
-                    "feedback": feedback
-                }
-            }
-            await websocket.send(json.dumps(response))
-        except Exception as e:
-            print(f"Error sending AI feedback: {e}")
+    async def send_ai_feedback(self,  exercise_type, status, feedback, confidence=0.85):
+        device_id = self.resolve_device_id(1)
+        if device_id == None:
+            return
+        else:
+            websocket = self.device_connections.get(device_id)
+            if websocket and websocket.open:
+                try:
+                    response = {
+                        "type": "ai_feedback",
+                        "payload": {
+                            "timestamp": int(time.time() * 1000),
+                            "feedback": feedback # 
+                        }
+                    }
+                    await websocket.send(json.dumps(response))
+                except Exception as e:
+                    print(f"Error sending AI feedback: {e}")
 
     # ============================================================================
     # WORKOUT CONTROL COMMANDS - For testing and control
@@ -372,6 +482,15 @@ class FitnessRelayServer:
             
             # Calculate dynamic workout duration
             workout_duration = int(time.time() - state['start_time'])
+
+            # Get data from Firebase Realtime Database
+            firebase_data = self.get_firebase_data()
+            heart_rate_from_firebase = firebase_data.get('heartRate', 0)
+            rep_count_from_firebase = firebase_data.get('repCount', 0)
+            
+            # Update state with Firebase data
+            if heart_rate_from_firebase > 0:
+                state['rep_count'] = rep_count_from_firebase
             
             # Dynamic heart rate (increases over time if active, rests if not)
             if state['is_active']:
@@ -379,23 +498,23 @@ class FitnessRelayServer:
                 intensity = min(workout_duration / 60.0, 1.0)  # Max intensity after 1 min
                 heart_rate = int(state['base_heart_rate'] + (60 * intensity) + random.randint(-5, 5))
                 heart_rate = min(heart_rate, 180)  # Cap at 180
-                
-                # Rep count increases periodically (simulate reps)
-                if workout_duration % 8 == 0 and random.random() < 0.7:  # Rep every ~8 seconds
-                    state['rep_count'] += 1
             else:
                 # Resting heart rate
                 heart_rate = state['base_heart_rate'] + random.randint(-3, 3)
             
-            pulse = heart_rate + random.randint(-2, 2)
+            # Use Firebase values if available, otherwise use calculated values
+            final_heart_rate = heart_rate_from_firebase if heart_rate_from_firebase > 0 else heart_rate
+            final_rep_count = rep_count_from_firebase if rep_count_from_firebase >= 0 else state['rep_count']
+            
+            pulse = final_heart_rate + random.randint(-2, 2)
             
             # Calculate calories based on duration and reps
-            calories = int(workout_duration * 0.15 + state['rep_count'] * 1.2)
-            
+            calories = int(workout_duration * 0.15 + final_rep_count * 1.2)
+
             metrics = {
-                "heartRate": heart_rate,
+                "heartRate": final_heart_rate,
                 "pulse": pulse,
-                "repCount": state['rep_count'],
+                "repCount": final_rep_count,
                 "workoutDuration": workout_duration,
                 "caloriesBurned": calories,
                 "timestamp": int(time.time() * 1000)
@@ -407,10 +526,6 @@ class FitnessRelayServer:
             }
             await websocket.send(json.dumps(message))
             
-            # Log periodically (every 30 seconds)
-            if workout_duration % 30 == 0:
-                print(f"📊 Metrics sent to {device_id[:8]}... → HR: {heart_rate} | Reps: {state['rep_count']} | Duration: {workout_duration}s")
-                
         except Exception as e:
             print(f"Error sending metrics: {e}")
     
@@ -418,7 +533,7 @@ class FitnessRelayServer:
         """Continuously send metrics and feedback to connected devices"""
         print("📡 Starting continuous data broadcast...")
         while True:
-            await asyncio.sleep(5)  # Send data every 5 seconds
+            await asyncio.sleep(1)  # Send data every 5 seconds
             
             if len(self.device_connections) == 0:
                 continue
@@ -447,32 +562,41 @@ class FitnessRelayServer:
         finally:
             await self.on_disconnect(websocket)
 
-    async def run(self, port=8080, use_ssl=True):
-        if use_ssl:
+    async def run(self, port=8080, use_ssl=True, use_ngrok=False):
+        # Check if SSL certificates exist if SSL is requested
+        ssl_context = None
+        ssl_dir = None
+        if use_ssl and not use_ngrok:
             import ssl
             import pathlib
             
-            # SSL certificate paths
-            ssl_dir = pathlib.Path(__file__).parent.parent / 'ssl'
+            # SSL certificate paths - look in same directory as script
+            ssl_dir = pathlib.Path(__file__).parent / 'ssl'
             cert_file = ssl_dir / 'cert.pem'
             key_file = ssl_dir / 'key.pem'
             
             if not cert_file.exists() or not key_file.exists():
                 print("=" * 60)
-                print("ERROR: SSL certificates not found!")
+                print("⚠️  SSL certificates not found!")
                 print("=" * 60)
                 print(f"Expected certificates at:")
                 print(f"  - {cert_file}")
                 print(f"  - {key_file}")
-                print("\nPlease generate certificates first:")
+                print("\n⚠️  Falling back to non-SSL mode (WS instead of WSS)")
+                print("\nTo use SSL, generate certificates first:")
                 print("  python generate_ssl_certificates.py")
+                print("\nOr use ngrok for HTTPS (recommended for Vercel):")
+                print("  python visualizer_server.py --ngrok")
                 print("=" * 60)
-                return
-            
-            # Create SSL context
-            ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            ssl_context.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
-            
+                # Fall back to non-SSL mode
+                use_ssl = False
+            else:
+                # Create SSL context only if certificates exist
+                ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ssl_context.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+        
+        # Start server with or without SSL
+        if use_ssl and ssl_context is not None:
             print("=" * 70)
             print(f"🚀 Fitness Relay Server (WSS - Secure)")
             print("=" * 70)
@@ -490,107 +614,144 @@ class FitnessRelayServer:
                 asyncio.create_task(self.broadcast_periodic_data())
                 await asyncio.Future()  # Run forever
         else:
-            print("=" * 70)
-            print(f"🚀 Fitness Relay Server (WS - Non-Secure)")
-            print("=" * 70)
-            print(f"✓ Server started on ws://0.0.0.0:{port}")
-            print(f"\n📡 SERVER IP ADDRESS: {self.local_ip}")
-            print("\n🔗 Connection URL for AR app:")
-            print(f"   ws://{self.local_ip}:{port}")
-            print("\n💡 Configure AR app with this URL in Relay Settings")
-            print("=" * 70)
-            print("⏳ Waiting for connections...")
-            print("Press Ctrl+C to stop\n")
+            # For ngrok mode, we run without SSL (ngrok handles SSL termination)
+            if use_ngrok:
+                print("=" * 70)
+                print(f"🚀 Fitness Relay Server (NGROK MODE - For Vercel HTTPS)")
+                print("=" * 70)
+                print(f"✓ Server started on ws://0.0.0.0:{port}")
+                print(f"\n📡 SERVER IP ADDRESS: {self.local_ip}")
+                print("\n" + "=" * 70)
+                print("🌐 NGROK SETUP INSTRUCTIONS:")
+                print("=" * 70)
+                print("1. Install ngrok: https://ngrok.com/download")
+                print("2. In a NEW terminal, run:")
+                print(f"   ngrok http {port}")
+                print("3. Copy the HTTPS URL from ngrok (e.g., https://abc123.ngrok.io)")
+                print("4. Convert to WebSocket URL:")
+                print("   - Replace 'https://' with 'wss://'")
+                print("   - Example: wss://abc123.ngrok.io")
+                print("5. In your Vercel-deployed app:")
+                print("   - Go to Relay Settings")
+                print("   - Enter the WSS URL in 'Proxy/Tunnel URL' field")
+                print("   - Save and connect")
+                print("=" * 70)
+                print("\n💡 TIP: ngrok provides both HTTP and HTTPS endpoints")
+                print("   Use the HTTPS endpoint and convert to WSS for secure connections")
+                print("=" * 70)
+                print("\n⏳ Waiting for connections...")
+                print("   (Start ngrok in another terminal to enable external access)")
+                print("Press Ctrl+C to stop\n")
+            else:
+                print("=" * 70)
+                print(f"🚀 Fitness Relay Server (WS - Non-Secure)")
+                print("=" * 70)
+                print(f"✓ Server started on ws://0.0.0.0:{port}")
+                print(f"\n📡 SERVER IP ADDRESS: {self.local_ip}")
+                print("\n🔗 Connection URL for AR app:")
+                print(f"   ws://{self.local_ip}:{port}")
+                print("\n💡 Configure AR app with this URL in Relay Settings")
+                print("\n🌐 For Vercel HTTPS deployment, use --ngrok flag:")
+                print("   python visualizer_server.py --ngrok")
+                print("=" * 70)
+                print("⏳ Waiting for connections...")
+                print("Press Ctrl+C to stop\n")
+            
             async with websockets.serve(self.handler, "0.0.0.0", port):
                 asyncio.create_task(self.broadcast_periodic_data())
                 await asyncio.Future()  # Run forever
 
-async def run_server_with_commands(server, port, use_ssl):
-    """Run server with interactive command interface"""
+async def run_server_with_commands(server, port, use_ssl, use_ngrok=False):
     import threading
     
     # Get the event loop
     loop = asyncio.get_event_loop()
     
     # Start server in background
-    server_task = asyncio.create_task(server.run(port, use_ssl))
+    server_task = asyncio.create_task(server.run(port, use_ssl, use_ngrok))
     
     # Wait a bit for server to start
     await asyncio.sleep(2)
     
-    print("\n" + "=" * 70)
-    print("💬 INTERACTIVE COMMAND MODE")
-    print("=" * 70)
-    print("Available commands:")
-    print("  list                          - List all connected devices")
-    print("  select <id/all> <exercise>    - Select exercise (use device index, e.g., '1')")
-    print("  start <id/all>                - Start workout (use device index, e.g., '1')")
-    print("  stop <id/all>                 - Stop workout (use device index, e.g., '1')")
-    print("  help                          - Show this help")
-    print("  quit                          - Stop server")
-    print("\n💡 Tip: Use 'list' to see device indices, then use numbers in commands!")
-    print("=" * 70 + "\n")
-    
-    # Command loop
+    # Command loop - reads from Firebase Realtime Database
     def command_loop(event_loop):
+        prev_exercise = None  # Use None to trigger initial send
+        prev_start_flag = None  # Use None to trigger initial check
+        firebase_unavailable_warning_shown = False
+        device_connected_warning_shown = False
+        
         while True:
             try:
-                cmd = input("Command> ").strip()
-                if not cmd:
+                # Wait until at least one device is connected before fetching from Firebase
+                if len(server.device_connections) == 0:
+                    if not device_connected_warning_shown:
+                        print("⏳ Waiting for device connection before fetching Firebase data...")
+                        device_connected_warning_shown = True
+                    time.sleep(1)  # Check every second for device connection
                     continue
-                    
-                parts = cmd.split()
-                action = parts[0].lower()
                 
-                if action == "quit":
-                    print("\nStopping server...")
-                    event_loop.call_soon_threadsafe(event_loop.stop)
-                    break
-                elif action == "list":
-                    server.list_devices()
-                elif action == "select" and len(parts) >= 3:
-                    device_id = parts[1]
-                    exercise = parts[2]
+                # Device is connected - reset warning flag and start fetching
+                if device_connected_warning_shown:
+                    print("✓ Device connected! Starting Firebase data fetch...")
+                    device_connected_warning_shown = False
+                    # Reset previous values to trigger initial commands
+                    prev_exercise = None
+                    prev_start_flag = None
+                
+                # Get data from Firebase Realtime Database
+                firebase_data = server.get_firebase_data()
+                exercise = firebase_data.get('exercise', 1)
+                start_flag = firebase_data.get('startFlag', False)
+                
+                # Reset warning flag if Firebase connection succeeds
+                if firebase_unavailable_warning_shown:
+                    print("✓ Firebase connection restored")
+                    firebase_unavailable_warning_shown = False
+                
+                # Handle exercise change (including initial send)
+                if exercise != prev_exercise:
+                    prev_exercise = exercise
+                    exercise_string = ''
+                    if exercise == 1:
+                        exercise_string = 'Hr Only'
+                    elif exercise == 2:
+                        exercise_string = 'lateral-raises'
+                    elif exercise == 3:
+                        exercise_string = 'squats'
+                    elif exercise == 4:
+                        exercise_string = 'bicep-curls'
+                    else:
+                        exercise_string = 'Hr Only'  # Default fallback
+                    
+                    print(f"📋 Exercise set to: {exercise_string}")
                     asyncio.run_coroutine_threadsafe(
-                        server.select_exercise(device_id, exercise),
+                        server.select_exercise(1, exercise_string),
                         event_loop
                     )
-                elif action == "start" and len(parts) >= 2:
-                    device_id = parts[1]
-                    asyncio.run_coroutine_threadsafe(
-                        server.start_workout(device_id),
-                        event_loop
-                    )
-                elif action == "stop" and len(parts) >= 2:
-                    device_id = parts[1]
-                    asyncio.run_coroutine_threadsafe(
-                        server.stop_workout(device_id),
-                        event_loop
-                    )
-                elif action == "help":
-                    print("\nAvailable commands:")
-                    print("  list                        - List all connected devices with indices")
-                    print("  select <id/all> <exercise>  - Select exercise")
-                    print("    Exercises: bicep-curls, lateral-raises, squats, other")
-                    print("    <id> can be: device index (1, 2, 3...), 'all', or full device_id")
-                    print("  start <id/all>              - Start workout")
-                    print("  stop <id/all>               - Stop workout")
-                    print("  help                        - Show this help")
-                    print("  quit                        - Stop server")
-                    print("\nExamples (using device indices):")
-                    print("  list")
-                    print("  select 1 bicep-curls    # Select for device [1]")
-                    print("  select all squats       # Select for all devices")
-                    print("  start 1                 # Start for device [1]")
-                    print("  start all               # Start for all devices")
-                    print("  stop 1                  # Stop for device [1]\n")
-                else:
-                    print("❌ Invalid command. Type 'help' for available commands.")
-            except EOFError:
-                break
+                
+                # Handle workout start/stop (properly mapped)
+                if start_flag != prev_start_flag:
+                    if start_flag:  # startFlag is True -> Start workout
+                        print("▶️  Workout started (startFlag=True)")
+                        asyncio.run_coroutine_threadsafe(
+                            server.start_workout(1),
+                            event_loop
+                        )
+                    else:  # startFlag is False -> Stop workout
+                        print("⏹️  Workout stopped (startFlag=False)")
+                        asyncio.run_coroutine_threadsafe(
+                            server.stop_workout(1),
+                            event_loop
+                        )
+                    prev_start_flag = start_flag
+                
             except Exception as e:
-                print(f"❌ Error: {e}")
-    
+                # Firebase not available - only show warning once
+                if not firebase_unavailable_warning_shown:
+                    print(f"⚠️  Firebase Realtime Database not available - command loop will retry: {e}")
+                    firebase_unavailable_warning_shown = True
+            
+            time.sleep(0.5)  # Poll every 0.5 seconds (reduced from 0.1s)
     # Run command loop in a separate thread
     cmd_thread = threading.Thread(target=command_loop, args=(loop,), daemon=True)
     cmd_thread.start()
@@ -602,6 +763,7 @@ if __name__ == "__main__":
     import sys
     port = 8080
     use_ssl = True  # Use SSL by default
+    use_ngrok = False  # Use ngrok for Vercel HTTPS connections
     
     # Parse command line arguments
     for arg in sys.argv[1:]:
@@ -611,21 +773,32 @@ if __name__ == "__main__":
             use_ssl = False
         elif arg == '--ssl':
             use_ssl = True
+        elif arg == '--ngrok':
+            use_ngrok = True
+            use_ssl = False  # ngrok handles SSL termination
         elif arg in ['--help', '-h']:
-            print("\nUsage: python server.py [PORT] [--ssl|--no-ssl]")
+            print("\nUsage: python visualizer_server.py [PORT] [OPTIONS]")
             print("\nOptions:")
             print("  PORT        Port number (default: 8080)")
             print("  --ssl       Enable SSL/WSS (default)")
             print("  --no-ssl    Disable SSL, use plain WS")
+            print("  --ngrok     Use ngrok mode (for Vercel HTTPS deployment)")
+            print("              Server runs without SSL, ngrok handles HTTPS/WSS")
             print("\nExamples:")
-            print("  python server.py              # Run on port 8080 with SSL")
-            print("  python server.py 9000         # Run on port 9000 with SSL")
-            print("  python server.py --no-ssl     # Run on port 8080 without SSL")
-            print("  python server.py 9000 --no-ssl # Run on port 9000 without SSL\n")
+            print("  python visualizer_server.py              # Run on port 8080 with SSL")
+            print("  python visualizer_server.py 9000         # Run on port 9000 with SSL")
+            print("  python visualizer_server.py --no-ssl     # Run on port 8080 without SSL")
+            print("  python visualizer_server.py --ngrok      # Run for Vercel deployment")
+            print("  python visualizer_server.py 9000 --ngrok # Run on port 9000 with ngrok")
+            print("\nFor Vercel HTTPS Deployment:")
+            print("  1. Run: python visualizer_server.py --ngrok")
+            print("  2. In another terminal: ngrok http 8080")
+            print("  3. Copy the HTTPS URL from ngrok and convert to WSS")
+            print("  4. Use that WSS URL in Vercel app's Relay Settings\n")
             exit(0)
     
     server = FitnessRelayServer()
     try:
-        asyncio.run(run_server_with_commands(server, port, use_ssl))
+        asyncio.run(run_server_with_commands(server, port, use_ssl, use_ngrok))
     except KeyboardInterrupt:
         print("\nServer stopped.")

@@ -125,109 +125,66 @@ class ThreeJSRenderer {
     this.drawJoints(normalizedKeypoints)
   }
 
-  // normalizeKeypoints(keypoints) {
-  //   // Convert from pixel coordinates to normalized coordinates (-1 to 1)
-  //   const videoElement = document.getElementById("camera-feed")
-  //   if (!videoElement || !keypoints) return keypoints
+  normalizeKeypoints(keypoints) {
+    const videoElement = document.getElementById("camera-feed")
+    if (!videoElement || !keypoints) return []
 
-  //   const videoWidth = videoElement.videoWidth || videoElement.clientWidth || 640
-  //   const videoHeight = videoElement.videoHeight || videoElement.clientHeight || 480
+    // 1. Get Intrinsic Video Dimensions (Source Resolution)
+    const videoWidth = videoElement.videoWidth
+    const videoHeight = videoElement.videoHeight
 
-  //   // Ensure we have valid dimensions
-  //   if (!videoWidth || !videoHeight) {
-  //     console.warn('Invalid video dimensions for ThreeJS skeleton scaling')
-  //     return keypoints
-  //   }
+    // 2. Get Canvas Rendered Dimensions (Destination Display Size/Bounding Box)
+    const rect = videoElement.getBoundingClientRect()
+    const displayedWidth = rect.width
+    const displayedHeight = rect.height
+    
+    if (!videoWidth || !videoHeight || !displayedWidth || !displayedHeight) {
+        console.warn('Invalid dimensions for ThreeJS scaling')
+        return keypoints
+    }
+    
+    // --- Core Scaling Logic for object-fit: cover ---
 
-  //   return keypoints.map((keypoint) => {
-  //     if (!keypoint || keypoint.score < 0.1) return keypoint // Skip low confidence points
-      
-  //     // Scale to normalized coordinates
-  //     const normalizedX = (keypoint.x / videoWidth) * 2 - 1
-  //     const normalizedY = -((keypoint.y / videoHeight) * 2 - 1)
-      
-  //     // No mirroring needed - the video feed is not mirrored
-  //     return {
-  //       ...keypoint,
-  //       x: normalizedX,
-  //       y: normalizedY,
-  //       z: 0,
-  //     }
-  //   })
-  // }
+    const widthRatio = displayedWidth / videoWidth
+    const heightRatio = displayedHeight / videoHeight
 
+    // Use the *larger* ratio (for 'cover')
+    const scale = Math.max(widthRatio, heightRatio)
 
-// ... inside ThreeJSRenderer class
+    const scaledVideoWidth = videoWidth * scale
+    const scaledVideoHeight = videoHeight * scale
 
-normalizeKeypoints(keypoints) {
-  const videoElement = document.getElementById("camera-feed") // Get the video element ID used in your HTML
-  if (!videoElement || !keypoints) return []
+    // Pixel offset from the edge of the displayed video element
+    const offsetX = (displayedWidth - scaledVideoWidth) / 2
+    const offsetY = (displayedHeight - scaledVideoHeight) / 2
+    
+    // --- End Core Scaling Logic ---
 
-  // 1. Get Intrinsic Video Dimensions (Source Resolution)
-  const videoWidth = videoElement.videoWidth
-  const videoHeight = videoElement.videoHeight
+    return keypoints.map((keypoint) => {
+        if (!keypoint || keypoint.score < 0.1) return keypoint
+        
+        // 1. Scale and Offset to the displayed pixel coordinates
+        const scaledX_px = keypoint.x * scale + offsetX
+        const scaledY_px = keypoint.y * scale + offsetY
 
-  // 2. Get Canvas Rendered Dimensions (Destination Display Size/Bounding Box)
-  const rect = videoElement.getBoundingClientRect()
-  const displayedWidth = rect.width
-  const displayedHeight = rect.height
-  
-  // We assume ThreeJS canvas is also sized to the video element's rect.
+        // 2. Convert to Normalized Coordinates (-1 to 1) relative to the displayed area
+        // Normalized X: (Pixel X / Displayed Width) * 2 - 1
+        const normalizedX = (scaledX_px / displayedWidth) * 2 - 1
+        
+        // Normalized Y: -((Pixel Y / Displayed Height) * 2 - 1) (Y is flipped in Three.js)
+        const normalizedY = -((scaledY_px / displayedHeight) * 2 - 1)
+        
+        // If front camera mirroring is used, flip X in normalized space:
+        // const finalX = -normalizedX;
 
-  if (!videoWidth || !videoHeight || !displayedWidth || !displayedHeight) {
-      console.warn('Invalid dimensions for ThreeJS scaling')
-      return keypoints
+        return {
+            ...keypoint,
+            x: normalizedX,
+            y: normalizedY,
+            z: 0,
+        }
+    })
   }
-  
-  // --- Core Scaling Logic for object-fit: cover ---
-
-  const widthRatio = displayedWidth / videoWidth
-  const heightRatio = displayedHeight / videoHeight
-
-  // Use the *larger* ratio (for 'cover')
-  const scale = Math.max(widthRatio, heightRatio)
-
-  const scaledVideoWidth = videoWidth * scale
-  const scaledVideoHeight = videoHeight * scale
-
-  // Pixel offset from the edge of the displayed video element
-  const offsetX = (displayedWidth - scaledVideoWidth) / 2
-  const offsetY = (displayedHeight - scaledVideoHeight) / 2
-  
-  // --- End Core Scaling Logic ---
-
-  return keypoints.map((keypoint) => {
-      if (!keypoint || keypoint.score < 0.1) return keypoint
-      
-      // 1. Scale and Offset to the displayed pixel coordinates
-      const scaledX_px = keypoint.x * scale + offsetX
-      const scaledY_px = keypoint.y * scale + offsetY
-
-      // 2. Convert to Normalized Coordinates (-1 to 1) relative to the displayed area
-      // Normalized X: (Pixel X / Displayed Width) * 2 - 1
-      const normalizedX = (scaledX_px / displayedWidth) * 2 - 1
-      
-      // Normalized Y: -((Pixel Y / Displayed Height) * 2 - 1) (Y is flipped in Three.js)
-      const normalizedY = -((scaledY_px / displayedHeight) * 2 - 1)
-      
-      // Check if mobile device (back camera - no flip needed)
-      // Desktop uses front camera which is flipped with CSS scaleX(-1)
-      const isMobile = document.body.classList.contains('mobile-device') || 
-                      (window.app && window.app.isMobile)
-      
-      // Only flip X on desktop (front camera with CSS flip)
-      // Mobile (back camera) doesn't need coordinate flip
-      const finalX = isMobile ? normalizedX : -normalizedX;
-
-      return {
-          ...keypoint,
-          x: finalX,
-          y: normalizedY,
-          z: 0,
-      }
-  })
-}
-
 
   drawJoints(keypoints) {
     const poseDetector = window.poseDetector
@@ -400,3 +357,6 @@ normalizeKeypoints(keypoints) {
 
 // Make class globally available
 window.ThreeJSRenderer = ThreeJSRenderer
+
+export default ThreeJSRenderer
+

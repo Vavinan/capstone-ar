@@ -26,21 +26,6 @@ class ARRenderer {
     // Animation properties
     this.animationFrame = null
     this.pulsePhase = 0
-    
-    // Cache mobile detection to avoid repeated DOM checks (performance optimization)
-    this._isMobileCached = null
-    this._mobileCheckTime = 0
-  }
-  
-  _isMobile() {
-    // Cache the result for 1 second to avoid repeated DOM checks
-    const now = Date.now()
-    if (this._isMobileCached === null || (now - this._mobileCheckTime) > 1000) {
-      this._isMobileCached = document.body.classList.contains('mobile-device') || 
-                             (window.app && window.app.isMobile)
-      this._mobileCheckTime = now
-    }
-    return this._isMobileCached
   }
 
   resizeCanvas() {
@@ -116,130 +101,65 @@ class ARRenderer {
     this.drawPostureCues(scaledKeypoints)
   }
 
-  // scaleKeypoints(keypoints) {
-  //   if (!this.videoElement || !keypoints) return []
+  scaleKeypoints(keypoints) {
+    if (!this.videoElement || !keypoints) return []
     
-  //   // Get the actual video element dimensions and position
-  //   const videoRect = this.videoElement.getBoundingClientRect()
-  //   const videoWidth = this.videoElement.videoWidth || this.videoElement.clientWidth
-  //   const videoHeight = this.videoElement.videoHeight || this.videoElement.clientHeight
+    // 1. Get Intrinsic Video Dimensions (Source Resolution)
+    const videoWidth = this.videoElement.videoWidth
+    const videoHeight = this.videoElement.videoHeight
     
-  //   // Ensure we have valid dimensions
-  //   if (!videoWidth || !videoHeight || !this.canvas.width || !this.canvas.height) {
-  //     console.warn('Invalid video or canvas dimensions for skeleton scaling', {
-  //       videoWidth,
-  //       videoHeight,
-  //       canvasWidth: this.canvas.width,
-  //       canvasHeight: this.canvas.height
-  //     })
-  //     return keypoints
-  //   }
-
-  //   // SIMPLIFIED APPROACH: Direct scaling without CSS transform compensation
-  //   // The video element and canvas should have the same dimensions
-  //   // Just scale from video natural size to canvas display size
+    // 2. Get Video Element's RENDERED Dimensions (Destination Display Size/Bounding Box)
+    // This is the true size of the area the skeleton must cover.
+    const rect = this.videoElement.getBoundingClientRect()
+    const displayedWidth = rect.width
+    const displayedHeight = rect.height
     
-  //   const scaleX = this.canvas.width / videoWidth
-  //   const scaleY = this.canvas.height / videoHeight
+    // 3. Get Canvas Internal Dimensions (Drawing Resolution)
+    const canvasWidth = this.canvas.width
+    const canvasHeight = this.canvas.height
+    
+    if (!videoWidth || !videoHeight || !canvasWidth || !canvasHeight) {
+        console.warn('Invalid dimensions for ARRenderer scaling')
+        return keypoints
+    }
 
-  //   // Debug logging
-  //   if (window.DEBUG_SKELETON) {
-  //     console.log('Skeleton scaling debug:', {
-  //       videoSize: { w: videoWidth, h: videoHeight },
-  //       canvasSize: { w: this.canvas.width, h: this.canvas.height },
-  //       scale: { x: scaleX.toFixed(4), y: scaleY.toFixed(4) }
-  //     })
-  //   }
+    // --- Core Scaling Logic for object-fit: cover ---
 
-  //   return keypoints.map((keypoint) => {
-  //     if (!keypoint || keypoint.score < 0.1) return keypoint
-      
-  //     // Simple direct scaling
-  //     const scaledX = keypoint.x * scaleX
-  //     const scaledY = keypoint.y * scaleY
-      
-  //     // Debug logging
-  //     if (window.DEBUG_SKELETON) {
-  //       console.log(`${keypoint.name}:`, {
-  //         original: `(${keypoint.x.toFixed(0)}, ${keypoint.y.toFixed(0)})`,
-  //         scaled: `(${scaledX.toFixed(1)}, ${scaledY.toFixed(1)})`
-  //       })
-  //     }
-      
-  //     return {
-  //       ...keypoint,
-  //       x: scaledX,
-  //       y: scaledY,
-  //     }
-  //   })
-  // }
+    // Calculate the ratio of intrinsic video size to displayed video size
+    const widthRatio = displayedWidth / videoWidth
+    const heightRatio = displayedHeight / videoHeight
 
+    // Use the *larger* ratio (for 'cover') to determine the scale
+    const scale = Math.max(widthRatio, heightRatio)
 
-// ... inside ARRenderer class
+    // Calculate the actual scaled dimensions of the video content
+    const scaledVideoWidth = videoWidth * scale
+    const scaledVideoHeight = videoHeight * scale
 
-scaleKeypoints(keypoints) {
-  if (!this.videoElement || !keypoints) return []
-  
-  // 1. Get Intrinsic Video Dimensions (Source Resolution)
-  const videoWidth = this.videoElement.videoWidth
-  const videoHeight = this.videoElement.videoHeight
-  
-  // 2. Get Video Element's RENDERED Dimensions (Destination Display Size/Bounding Box)
-  // This is the true size of the area the skeleton must cover.
-  const rect = this.videoElement.getBoundingClientRect()
-  const displayedWidth = rect.width
-  const displayedHeight = rect.height
-  
-  // 3. Get Canvas Internal Dimensions (Drawing Resolution)
-  const canvasWidth = this.canvas.width
-  const canvasHeight = this.canvas.height
-  
-  if (!videoWidth || !videoHeight || !canvasWidth || !canvasHeight) {
-      console.warn('Invalid dimensions for ARRenderer scaling')
-      return keypoints
+    // Calculate the offset (paddings) to center the scaled content within the canvas
+    // Since the canvas matches the bounding box, we use canvas dimensions for centering
+    const offsetX = (canvasWidth - scaledVideoWidth) / 2
+    const offsetY = (canvasHeight - scaledVideoHeight) / 2
+    
+    // --- End Core Scaling Logic ---
+
+    return keypoints.map((keypoint) => {
+        if (!keypoint || keypoint.score < 0.1) return keypoint
+        
+        // Apply calculated scale and offset
+        let scaledX = keypoint.x * scale + offsetX
+        const scaledY = keypoint.y * scale + offsetY
+        
+        // If front camera mirroring is used (via CSS transform: scaleX(-1)), apply flip here:
+        // scaledX = canvasWidth - scaledX; 
+
+        return {
+            ...keypoint,
+            x: scaledX,
+            y: scaledY,
+        }
+    })
   }
-
-  // --- Core Scaling Logic for object-fit: cover ---
-
-  // Calculate the ratio of intrinsic video size to displayed video size
-  const widthRatio = displayedWidth / videoWidth
-  const heightRatio = displayedHeight / videoHeight
-
-  // Use the *larger* ratio (for 'cover') to determine the scale
-  const scale = Math.max(widthRatio, heightRatio)
-
-  // Calculate the actual scaled dimensions of the video content
-  const scaledVideoWidth = videoWidth * scale
-  const scaledVideoHeight = videoHeight * scale
-
-  // Calculate the offset (paddings) to center the scaled content within the canvas
-  // Since the canvas matches the bounding box, we use canvas dimensions for centering
-  const offsetX = (canvasWidth - scaledVideoWidth) / 2
-  const offsetY = (canvasHeight - scaledVideoHeight) / 2
-  
-  // --- End Core Scaling Logic ---
-
-  return keypoints.map((keypoint) => {
-      if (!keypoint || keypoint.score < 0.1) return keypoint
-      
-      // Apply calculated scale and offset
-      let scaledX = keypoint.x * scale + offsetX
-      const scaledY = keypoint.y * scale + offsetY
-      
-      // Use cached mobile detection for performance
-      const isMobile = this._isMobile()
-      
-      // Only flip coordinates on desktop (front camera with CSS flip)
-      // Mobile (back camera) doesn't need coordinate flip since CSS doesn't flip it
-      // No action needed - CSS handles the flip on desktop
-      
-      return {
-          ...keypoint,
-          x: scaledX,
-          y: scaledY,
-      }
-  })
-}
 
   drawJoints(keypoints) {
     const poseDetector = window.poseDetector
@@ -435,8 +355,31 @@ scaleKeypoints(keypoints) {
   }
 
   updateFeedbackVisuals(analysis) {
+    // Update HUD elements based on analysis
+    const feedbackStatus = document.getElementById("feedback-status")
+    const suggestionsList = document.getElementById("suggestions-list")
+
+    if (!feedbackStatus || !suggestionsList) return
+
+    // Update status
+    feedbackStatus.className = `feedback-${analysis.status || 'good'}`
+    feedbackStatus.textContent =
+      analysis.status === "good" ? "Good Form" : analysis.status === "warning" ? "Needs Adjustment" : "Poor Form"
+
+    // Update suggestions
+    suggestionsList.innerHTML = ""
+    if (analysis.feedback && Array.isArray(analysis.feedback)) {
+      analysis.feedback.forEach((suggestion) => {
+        const li = document.createElement("li")
+        li.textContent = suggestion
+        suggestionsList.appendChild(li)
+      })
+    }
+
     // Store highlighted joints for rendering
-    this.highlightedJoints = window.poseDetector.getHighlightedJoints(analysis)
+    if (window.poseDetector) {
+      this.highlightedJoints = window.poseDetector.getHighlightedJoints(analysis)
+    }
   }
 
   startAnimation() {
@@ -484,3 +427,6 @@ scaleKeypoints(keypoints) {
 
 // Make class globally available
 window.ARRenderer = ARRenderer
+
+export default ARRenderer
+

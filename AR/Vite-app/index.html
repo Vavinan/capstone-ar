@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>AR Fitness Tracker</title>
-    <link rel="stylesheet" href="styles.css">
-     
+    <link rel="stylesheet" href="/src/styles.css">
+    
     <!-- Core Libraries -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest"></script>
@@ -13,7 +13,6 @@
     
     <!-- MediaPipe BlazePose for 3D Pose Detection (All Cameras) -->
     <!-- Provides 33 body landmarks with 3D coordinates (x, y, z) -->
-    <!-- Replaces PoseNet and MoveNet with more accurate detection -->
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
@@ -21,27 +20,27 @@
     
     <!-- Paper.js for illustration utilities (if needed) -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/paper.js/0.12.15/paper-full.min.js"></script>
+    
+    <!-- Make Three.js available as window.THREE for compatibility -->
+    <script>
+        window.THREE = window.THREE || window.three;
+    </script>
 </head>
 <body>
     <div id="app">
-         
         <div id="camera-container">
             <video id="camera-feed" autoplay muted playsinline></video>
-            
             <canvas id="threejs-overlay"></canvas>
             <canvas id="ar-overlay"></canvas>
         </div>
 
-         
         <div id="side-camera-container">
             <video id="side-camera-feed" autoplay muted playsinline></video>
             <canvas id="side-avatar-canvas"></canvas>
             <div class="side-camera-label">Side View</div>
         </div>
 
-        
         <div id="hud">
-             
             <div id="metrics-panel" class="hud-panel">
                 <h3>Performance Metrics</h3>
                 <div class="metric">
@@ -56,25 +55,22 @@
                     <span class="metric-label">Exercise:</span>
                     <span id="exercise-type" class="metric-value">Awaiting Command</span>
                 </div>
-                 
                 <div class="metric">
                     <span class="metric-label">Duration:</span>
                     <span id="workout-duration" class="metric-value">00:00</span>
                 </div>
             </div>
 
-             
             <div id="feedback-panel" class="hud-panel">
                 <h3>Posture Feedback</h3>
                 <div id="feedback-status" class="feedback-good">Ready</div>
-                <!-- <div id="feedback-suggestions">
+                <div id="feedback-suggestions">
                     <ul id="suggestions-list">
                         <li>Waiting for server command</li>
                     </ul>
-                </div> -->
+                </div>
             </div>
 
-             
             <div id="connection-panel" class="hud-panel">
                 <h3>Connection Status</h3>
                 <div class="connection-status">
@@ -100,7 +96,6 @@
                 </div>
             </div>
 
-             
             <div id="control-panel" class="hud-panel">
                 <button id="relay-config" class="control-btn">Relay Settings</button>
                 <button id="toggle-skeleton" class="control-btn">Toggle Skeleton</button>
@@ -109,17 +104,14 @@
             </div>
         </div>
 
-         
         <div id="status-message" class="status-hidden">
             Initializing camera...
         </div>
 
-        <!-- Relay Node Status -->
         <div id="relay-status-indicator" class="relay-status-disconnected">
             <span id="relay-status-text">Connecting to Relay Node...</span>
         </div>
 
-        
         <div id="summary-modal" class="modal" style="display: none;">
             <div class="modal-content">
                 <div id="summary-timer">Closing in 5s</div>
@@ -146,7 +138,6 @@
             </div>
         </div>
 
-        <!-- Relay Node Configuration Modal -->
         <div id="relay-config-modal" class="modal" style="display: none;">
             <div class="modal-content">
                 <h2>Relay Node Configuration</h2>
@@ -158,7 +149,14 @@
                     </div>
                     <div class="config-item">
                         <label for="relay-url">WebSocket URL:</label>
-                        <input type="text" id="relay-url" value="" placeholder="Auto-detected (will be shown in console)">
+                        <input type="text" id="relay-url" value="" placeholder="Auto-detected or enter manually">
+                    </div>
+                    <div class="config-item">
+                        <label for="relay-proxy-url">Proxy/Tunnel URL (for Vercel):</label>
+                        <input type="text" id="relay-proxy-url" value="" placeholder="e.g., wss://your-tunnel.ngrok.io">
+                        <small style="color: #888; font-size: 11px; margin-top: 4px;">
+                            Use a WebSocket proxy service (ngrok, Cloudflare Tunnel, etc.) to connect to local server
+                        </small>
                     </div>
                     <div class="config-item">
                         <label for="relay-reconnect-interval">Reconnect Interval (ms):</label>
@@ -173,47 +171,15 @@
                     <span id="relay-status-text">Disconnected from Relay Node</span>
                 </div>
                 <div class="modal-buttons">
-                    <button id="save-relay-config" class="control-btn">Save Config</button>
-                    <button id="test-relay-connection" class="control-btn">Test</button>
+                    <button id="save-relay-config" class="control-btn">Save Configuration</button>
+                    <button id="test-relay-connection" class="control-btn">Test Connection</button>
                     <button id="close-relay-config" class="control-btn">Close</button>
                 </div>
             </div>
         </div>
     </div>
 
-    <script src="js/pose-detection.js"></script>
-    <script src="js/config.js"></script>
-    <script src="js/signaling.js"></script>
-    <script src="js/relay-config.js"></script>
-    <script>
-        // Clear old relay configuration - will be auto-configured with detected IP
-        (function() {
-            console.log('Clearing old relay configuration...');
-            console.log('Relay will be auto-configured with detected IP address');
-            
-            // Clear any old relay configuration
-            localStorage.removeItem('relayNodeConfig');
-            localStorage.removeItem('relayNodeUrl');
-            localStorage.removeItem('relayNodeEnabled');
-            localStorage.removeItem('relayNodeReconnectInterval');
-            localStorage.removeItem('relayNodeMaxReconnectAttempts');
-        })();
-    </script>
-    <script src="js/ar-renderer.js"></script>
-    <script src="js/dummy-data.js"></script>
-    <script src="js/utils/demoUtils.js"></script>
-    <script src="js/utils/svgUtils.js"></script>
-    <script src="js/illustrationGen/illustration.js"></script>
-    <script src="js/illustrationGen/skeleton.js"></script>
-    <script src="js/side-camera-manager.js"></script>
-
-    <!-- New Integrated Avatar System -->
-    <script src="js/pose-animator-utils.js"></script>
-    <script src="js/enhanced-pose-detection.js"></script>
-    <script src="js/avatar-pose-mapper.js"></script>
-    <script src="js/integrated-avatar-system.js"></script>
-    <script src="js/app-methods.js"></script>
-    <script src="js/threejs-renderer.js"></script>
-    <script src="js/app.js"></script>
+    <script type="module" src="/src/main.js"></script>
 </body>
 </html>
+

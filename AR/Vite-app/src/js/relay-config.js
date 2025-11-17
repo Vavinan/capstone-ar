@@ -1,33 +1,29 @@
-// Relay Node Configuration
-// This file contains configuration options for connecting to external relay nodes
-
-class RelayNodeConfig {
+// Relay Node Configuration with Proxy/Tunnel Support for Vercel Deployment
+export class RelayNodeConfig {
   constructor() {
     this.defaultConfig = {
-      enabled: false,
-      url: '',  // Will be auto-detected based on local IP
+      enabled: true,
+      url: '',  // Will be auto-detected based on local IP or use proxy
+      proxyUrl: '', // Proxy/tunnel URL for connecting from Vercel to local server
       reconnectInterval: 5000,
       maxReconnectAttempts: 10,
-      dataTransmissionInterval: 100, // ms between pose data transmissions
+      dataTransmissionInterval: 100,
       enableBiometricData: true,
       enablePoseData: true,
       enableRepDetection: true,
-      enableVideoFrames: false, // Disabled by default due to bandwidth
+      enableVideoFrames: false,
       compressionEnabled: true,
       encryptionEnabled: false
     }
   }
 
-  // Load configuration from localStorage or use defaults
   loadConfig() {
     const config = { ...this.defaultConfig }
     
-    // Load from localStorage if available
     const storedConfig = localStorage.getItem('relayNodeConfig')
     if (storedConfig) {
       try {
         const parsed = JSON.parse(storedConfig)
-        // Use stored config
         Object.assign(config, parsed)
       } catch (error) {
         console.warn('Failed to parse stored relay config, using defaults:', error)
@@ -37,7 +33,6 @@ class RelayNodeConfig {
     return config
   }
 
-  // Save configuration to localStorage
   saveConfig(config) {
     try {
       localStorage.setItem('relayNodeConfig', JSON.stringify(config))
@@ -47,7 +42,6 @@ class RelayNodeConfig {
     }
   }
 
-  // Update specific configuration values
   updateConfig(updates) {
     const currentConfig = this.loadConfig()
     const newConfig = { ...currentConfig, ...updates }
@@ -55,33 +49,21 @@ class RelayNodeConfig {
     return newConfig
   }
 
-  // Reset to default configuration
   resetConfig() {
     this.saveConfig(this.defaultConfig)
     return this.defaultConfig
   }
 
-  // Force clear old configuration and use new defaults
-  forceResetConfig() {
-    // Clear any old relay configuration
-    localStorage.removeItem('relayNodeConfig')
-    localStorage.removeItem('relayNodeUrl')
-    localStorage.removeItem('relayNodeEnabled')
-    localStorage.removeItem('relayNodeReconnectInterval')
-    localStorage.removeItem('relayNodeMaxReconnectAttempts')
-    
-    // Save the new default configuration
-    this.saveConfig(this.defaultConfig)
-    console.log('Relay configuration reset to new defaults')
-    return this.defaultConfig
-  }
-
-  // Validate configuration
   validateConfig(config) {
     const errors = []
     
     if (config.url && !this.isValidWebSocketUrl(config.url)) {
       errors.push('Invalid WebSocket URL format')
+    }
+    
+    // Proxy URL can be HTTPS (will be converted to WSS) or WSS
+    if (config.proxyUrl && !this.isValidWebSocketUrl(config.proxyUrl) && !this.isValidProxyUrl(config.proxyUrl)) {
+      errors.push('Invalid Proxy URL format (use https:// or wss://)')
     }
     
     if (config.reconnectInterval < 1000) {
@@ -102,7 +84,6 @@ class RelayNodeConfig {
     }
   }
 
-  // Check if URL is a valid WebSocket URL
   isValidWebSocketUrl(url) {
     try {
       const urlObj = new URL(url)
@@ -112,7 +93,31 @@ class RelayNodeConfig {
     }
   }
 
-  // Get connection status display text
+  isValidProxyUrl(url) {
+    try {
+      const urlObj = new URL(url)
+      // Accept HTTPS URLs for proxy (will be converted to WSS)
+      return urlObj.protocol === 'https:'
+    } catch {
+      return false
+    }
+  }
+
+  // Get the effective WebSocket URL (proxy if available, otherwise direct)
+  getEffectiveUrl() {
+    const config = this.loadConfig()
+    // Prefer proxy URL if available (for Vercel deployment)
+    if (config.proxyUrl) {
+      // Convert HTTPS to WSS if needed (for ngrok URLs)
+      if (config.proxyUrl.startsWith('https://')) {
+        return config.proxyUrl.replace('https://', 'wss://')
+      }
+      return config.proxyUrl
+    }
+    // Fallback to direct URL
+    return config.url || ''
+  }
+
   getConnectionStatusText(isConnected, reconnectAttempts, maxAttempts) {
     if (isConnected) {
       return 'Connected to Relay Node'
@@ -123,7 +128,6 @@ class RelayNodeConfig {
     }
   }
 
-  // Get connection status CSS class
   getConnectionStatusClass(isConnected, reconnectAttempts) {
     if (isConnected) {
       return 'relay-status-connected'
@@ -135,10 +139,3 @@ class RelayNodeConfig {
   }
 }
 
-// Make globally available
-window.RelayNodeConfig = RelayNodeConfig
-
-// Export for module systems
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = RelayNodeConfig
-}
